@@ -1,6 +1,7 @@
 package github_test
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -63,6 +64,25 @@ var _ = Describe("Changes", func() {
 			recordedRequest{Host: testHost, Path: apiRoot + pullsAPIPath, Query: "per_page=100&page=2", Authorization: auth},
 		))
 	})
+
+	DescribeTable("refuses a next-page link that leaves the request's scheme or host",
+		func(ctx SpecContext, scheme, host string) {
+			next := scheme + "://" + host + apiRoot + pullsAPIPath + "?per_page=100&page=2"
+			fake.handle(pullsAPIPath, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("page") == "" {
+					w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next"`, next))
+				}
+				writeJSON(w, http.StatusOK, []any{pullFixture(1, "open", "", testPath, headSHA)})
+			})
+
+			_, err := client.Changes(ctx, project, commitSHA)
+
+			Expect(err).To(MatchError(ContainSubstring("refusing next page link to " + next)))
+			Expect(fake.recorded()).To(HaveLen(1), "only the first page was requested")
+		},
+		Entry("plain http on the same host", "http", testHost),
+		Entry("https on another host", "https", rogueHost),
+	)
 
 	It("wraps ErrCommitUnknown on a 422, without searching", func(ctx SpecContext) {
 		fake.handle(pullsAPIPath, func(w http.ResponseWriter, _ *http.Request) {

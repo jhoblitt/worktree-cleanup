@@ -84,8 +84,9 @@ var _ = Describe("the token", func() {
 		BeforeEach(func() {
 			fake = newFakeGitHub()
 			// Keep go-gh from finding a token anywhere but the variables a
-			// spec sets: gh's config is already empty, and GH_PATH names no
-			// binary, so it cannot ask gh's keyring.
+			// spec sets: gh's config lists the fake's hosts but holds no
+			// token, and GH_PATH names no binary, so it cannot ask gh's
+			// keyring.
 			GinkgoT().Setenv("GH_PATH", filepath.Join(GinkgoT().TempDir(), "gh"))
 			GinkgoT().Setenv("GH_ENTERPRISE_TOKEN", "")
 			GinkgoT().Setenv("GITHUB_ENTERPRISE_TOKEN", "")

@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,10 +45,31 @@ const (
 
 var project = forge.Project{Kind: forge.GitHub, Host: testHost, Path: testPath}
 
-// go-gh reads gh's configuration for api_host overrides and known hosts; the
-// suite points it at an empty directory so the developer's never leaks in.
+// otherHost is a second configured host; rogueHost is one gh is not
+// configured for. The fake answers both, as it does every example.com host.
+const (
+	otherHost = "ghe.example.com"
+	rogueHost = "rogue.example.com"
+)
+
+// hostsConfig is gh's hosts.yml for the suite: the fake's hosts are
+// configured, with no token, so every spec reaches them through the real
+// known-host check.
+const hostsConfig = `github.example.com:
+    user: octo
+    git_protocol: https
+ghe.example.com:
+    user: octo
+    git_protocol: https
+`
+
+// go-gh reads gh's configuration once per process, for api_host overrides
+// and known hosts; the suite points it at its own directory before the first
+// read, so the developer's never leaks in.
 var _ = BeforeSuite(func() {
-	GinkgoT().Setenv("GH_CONFIG_DIR", GinkgoT().TempDir())
+	dir := GinkgoT().TempDir()
+	Expect(os.WriteFile(filepath.Join(dir, "hosts.yml"), []byte(hostsConfig), 0o600)).To(Succeed())
+	GinkgoT().Setenv("GH_CONFIG_DIR", dir)
 })
 
 type recordedRequest struct {
@@ -136,14 +159,15 @@ func (f *fakeGitHub) client() *github.Client {
 	return github.New(github.Options{Transport: f.transport(), AuthToken: testToken})
 }
 
-// transport dials the fake for every host, verifying the fake's
-// certificate as the host's.
+// transport dials the fake for every host. The fake's certificate names
+// example.com and its subdomains; verifying every host against example.com
+// lets github.com's API host reach the fake too.
 func (f *fakeGitHub) transport() http.RoundTripper {
 	pool := x509.NewCertPool()
 	pool.AddCert(f.srv.Certificate())
 	addr := f.srv.Listener.Addr().String()
 	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: pool},
+		TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "example.com"},
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, network, addr)

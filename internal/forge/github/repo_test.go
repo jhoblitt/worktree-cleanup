@@ -125,8 +125,13 @@ var _ = Describe("project lookup", func() {
 
 var _ = Describe("KnownHosts", func() {
 	It("includes the host GH_HOST names", func() {
-		GinkgoT().Setenv("GH_HOST", "ghe.example.com")
+		// A host gh's config does not list, so only GH_HOST can add it.
+		const host = "gh-host-only.example.com"
+		GinkgoT().Setenv("GH_HOST", "")
+		Expect(github.KnownHosts()).NotTo(ContainElement(host))
 
-		Expect(github.KnownHosts()).To(ContainElement("ghe.example.com"))
+		GinkgoT().Setenv("GH_HOST", host)
+
+		Expect(github.KnownHosts()).To(ContainElement(host))
 	})
 })

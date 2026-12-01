@@ -26,7 +26,8 @@ import (
 
 // Options configures a Client. Production passes the zero value, and go-gh's
 // auth package resolves each host's token from the environment, gh's
-// config, or the keyring.
+// config, or the keyring. Whatever the options, a Client only talks to
+// github.com and the hosts KnownHosts lists.
 type Options struct {
 	// Transport, when set, carries every request in place of the default
 	// transport.
@@ -36,8 +37,8 @@ type Options struct {
 	AuthToken string
 }
 
-// Client queries the GitHub REST API on any host a project names. It is
-// safe for concurrent use.
+// Client queries the GitHub REST API on github.com and the hosts gh is
+// configured for. It is safe for concurrent use.
 type Client struct {
 	opts Options
 
@@ -63,9 +64,18 @@ func KnownHosts() []string {
 	return auth.KnownHosts()
 }
 
+// tokenForHost finds a host's token. It is a variable so specs can observe
+// whether one was sought.
+var tokenForHost = auth.TokenForHost
+
 // repoAPI returns the REST client for p's host and p's API path,
 // repos/{owner}/{repo}.
 func (c *Client) repoAPI(p forge.Project) (*api.RESTClient, string, error) {
+	// Checked first and never echoed: a host carrying userinfo would put a
+	// credential in this error, and go-gh's errors print request URLs whole.
+	if !isBareHostname(p.Host) {
+		return nil, "", fmt.Errorf("github project %s: host is not a bare hostname", p.Path)
+	}
 	if p.Kind != forge.GitHub {
 		return nil, "", fmt.Errorf("project %s is on %s, not github", p, p.Kind)
 	}
@@ -84,6 +94,21 @@ func (c *Client) repoAPI(p forge.Project) (*api.RESTClient, string, error) {
 	return rc, "repos/" + escapePath(p.Path), nil
 }
 
+// isBareHostname reports whether host is a hostname alone: no scheme,
+// userinfo, port, path, query, or fragment.
+func isBareHostname(host string) bool {
+	u, err := url.Parse("https://" + host + "/")
+	return err == nil && host != "" && u.Host == host && u.Port() == "" && u.Path == "/" &&
+		u.RawQuery == "" && u.Fragment == ""
+}
+
+// isConfiguredHost reports whether host is github.com or a host gh is
+// configured for.
+func isConfiguredHost(host string) bool {
+	return strings.EqualFold(host, "github.com") ||
+		slices.ContainsFunc(KnownHosts(), func(h string) bool { return strings.EqualFold(h, host) })
+}
+
 func (c *Client) restClient(host string) (*api.RESTClient, error) {
 	// Held across construction, which may run `gh auth token`, so each host
 	// resolves its token once.
@@ -92,11 +117,17 @@ func (c *Client) restClient(host string) (*api.RESTClient, error) {
 	if rc, ok := c.hosts[host]; ok {
 		return rc, nil
 	}
+	// A remote can name any host, and go-gh hands GH_ENTERPRISE_TOKEN to
+	// every host that is not github.com; only a host the user configured gh
+	// for may have a token sought for it.
+	if !isConfiguredHost(host) {
+		return nil, fmt.Errorf("%s is not a configured github host: run `gh auth login --hostname %s`", host, host)
+	}
 	// Resolved here rather than left to NewRESTClient, whose missing-token
 	// error carries no sentinel to recognize and no remedy to show.
 	token := c.opts.AuthToken
 	if token == "" {
-		if token, _ = auth.TokenForHost(host); token == "" {
+		if token, _ = tokenForHost(host); token == "" {
 			envVar := "GH_TOKEN"
 			if auth.IsEnterprise(host) {
 				envVar = "GH_ENTERPRISE_TOKEN"
@@ -190,12 +221,31 @@ func decode(resp *http.Response, v any) (string, error) {
 	if err := json.Unmarshal(body, v); err != nil {
 		return "", fmt.Errorf("decoding %s: %w", resp.Request.URL, err)
 	}
-	return nextPage(resp.Header.Get("Link")), nil
+	return nextPage(resp)
 }
 
-// nextPage returns the rel="next" target of a Link header, as GitHub sends
+// nextPage returns the rel="next" target of resp's Link header, empty on the
+// last page. A target on another scheme or host is refused: go-gh would send
+// the token to a same-host http:// link in cleartext.
+func nextPage(resp *http.Response) (string, error) {
+	next := nextLink(resp.Header.Get("Link"))
+	if next == "" {
+		return "", nil
+	}
+	from := resp.Request.URL
+	u, err := url.Parse(next)
+	if err != nil {
+		return "", fmt.Errorf("parsing next page link from %s: %w", from, err)
+	}
+	if u.Scheme != from.Scheme || !strings.EqualFold(u.Host, from.Host) {
+		return "", fmt.Errorf("refusing next page link to %s from %s: it leaves the host", u.Redacted(), from)
+	}
+	return next, nil
+}
+
+// nextLink returns the rel="next" target of a Link header, as GitHub sends
 // it for paginated responses.
-func nextPage(link string) string {
+func nextLink(link string) string {
 	for entry := range strings.SplitSeq(link, ",") {
 		target, params, ok := strings.Cut(entry, ";")
 		if !ok {
