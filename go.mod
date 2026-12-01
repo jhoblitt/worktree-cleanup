@@ -3,6 +3,7 @@ module github.com/jhoblitt/worktree-cleanup
 go 1.27
 
 require (
+	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/cli/go-gh/v2 v2.17.0
 	github.com/onsi/ginkgo/v2 v2.32.1
 	github.com/onsi/gomega v1.43.0
