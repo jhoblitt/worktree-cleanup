@@ -1,0 +1,12 @@
+package gitlab
+
+import "net/http"
+
+// HTTPClientFor returns the HTTP client c sends host's requests with.
+func (c *Client) HTTPClientFor(host string) (*http.Client, error) {
+	api, err := c.api(host)
+	if err != nil {
+		return nil, err
+	}
+	return api.HTTPClient(), nil
+}
