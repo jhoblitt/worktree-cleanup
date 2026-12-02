@@ -220,9 +220,13 @@ disposable pattern; the others are listed after `blocking:`. To allow
 what you see there, add a pattern and rerun. Patterns are read like
 `.gitignore` lines with one difference: a pattern ending in `/` matches
 only directories, and any other pattern matches only files, so `*.out`
-covers `cover.out` but not a directory `sim.out/`. git lists an ignored
-directory as one entry without its contents, so only a pattern written for
-a directory lets one go. A pattern containing a `/` elsewhere is anchored
+covers `cover.out` but neither a directory `sim.out/` nor anything inside
+it. git lists an ignored directory as one entry without its contents, so
+only a pattern written for a directory lets one go. A directory pattern
+covers everything beneath a directory it matches, because git lists the
+contents instead when only they are ignored, as in a cache directory that
+carries its own `.gitignore`: `.ruff_cache/` covers
+`.ruff_cache/CACHEDIR.TAG`. A pattern containing a `/` elsewhere is anchored
 at the worktree root, and any other pattern matches an entry's last path
 segment at any depth. Setting `--disposable` replaces the built-in list,
 which is:
