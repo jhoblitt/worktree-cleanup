@@ -90,7 +90,8 @@ func (c *Client) api(host string) (*gl.Client, error) {
 }
 
 // httpClient returns a copy of Options.HTTPClient, or a new client, with
-// the timeout and redirect policy applied.
+// the timeout, the redirect policy, and the cap on requests in flight
+// applied. Each call returns a client with a cap of its own.
 func (c *Client) httpClient() *http.Client {
 	hc := &http.Client{}
 	if c.opts.HTTPClient != nil {
@@ -100,6 +101,7 @@ func (c *Client) httpClient() *http.Client {
 	if hc.Timeout == 0 {
 		hc.Timeout = httpTimeout
 	}
+	hc.Transport = &capped{next: hc.Transport, slots: make(chan struct{}, maxInFlight)}
 	next := hc.CheckRedirect
 	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		// client-go sends PRIVATE-TOKEN as an ordinary header, which net/http
@@ -123,6 +125,38 @@ func (c *Client) httpClient() *http.Client {
 		return nil
 	}
 	return hc
+}
+
+// maxInFlight caps the requests in flight to one host, however many
+// callers ask at once.
+const maxInFlight = 16
+
+// capped holds one host's requests in flight to maxInFlight, each until its
+// response arrives.
+type capped struct {
+	// next carries the requests; nil means http.DefaultTransport.
+	next  http.RoundTripper
+	slots chan struct{}
+}
+
+// RoundTrip implements http.RoundTripper.
+func (c *capped) RoundTrip(req *http.Request) (*http.Response, error) {
+	select {
+	case c.slots <- struct{}{}:
+	case <-req.Context().Done():
+		err := req.Context().Err()
+		// A RoundTripper closes the request body, whatever the outcome.
+		if req.Body != nil {
+			err = errors.Join(err, req.Body.Close())
+		}
+		return nil, err
+	}
+	defer func() { <-c.slots }()
+	next := c.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return next.RoundTrip(req)
 }
 
 // statusCode returns the HTTP status of a GitLab API error, or 0 when err

@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/cli/go-gh/v2/pkg/api"
-
 	"github.com/jhoblitt/worktree-cleanup/internal/forge"
 )
 
@@ -41,11 +39,11 @@ func (pr pullRequest) change() (forge.Change, error) {
 // merging, which ClosedChanges finds. An error wrapping
 // forge.ErrCommitUnknown means p does not hold sha.
 func (c *Client) Changes(ctx context.Context, p forge.Project, sha string) ([]forge.Change, error) {
-	rc, repo, err := c.repoAPI(p)
+	h, repo, err := c.repoAPI(p)
 	if err != nil {
 		return nil, err
 	}
-	prs, err := commitPulls(ctx, rc, repo, sha)
+	prs, err := commitPulls(ctx, h, repo, sha)
 	switch {
 	case hasStatus(err, http.StatusUnprocessableEntity):
 		return nil, fmt.Errorf("listing pull requests for %s in %s: %w: %w", sha, p, forge.ErrCommitUnknown, err)
@@ -64,11 +62,11 @@ func (c *Client) Changes(ctx context.Context, p forge.Project, sha string) ([]fo
 	return changes, nil
 }
 
-func commitPulls(ctx context.Context, rc *api.RESTClient, repo, sha string) ([]pullRequest, error) {
+func commitPulls(ctx context.Context, h *hostClient, repo, sha string) ([]pullRequest, error) {
 	var all []pullRequest
 	for page := repo + "/commits/" + escapePath(sha) + "/pulls?per_page=100"; page != ""; {
 		var prs []pullRequest
-		next, err := get(ctx, rc, nil, page, &prs)
+		next, err := get(ctx, h, nil, page, &prs)
 		if err != nil {
 			return nil, err
 		}

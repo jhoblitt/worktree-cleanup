@@ -3,7 +3,9 @@ package cleanup_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	. "github.com/onsi/gomega"
@@ -106,6 +108,10 @@ type fixture struct {
 	deleteErr   error
 	// calls logs RemoveWorktree and DeleteBranch in order.
 	calls []string
+
+	// mu guards what the stubs record, which the engine's goroutines call
+	// at once.
+	mu sync.Mutex
 }
 
 func cleanState() gitrepo.LocalState {
@@ -159,7 +165,9 @@ func (f *fixture) stubGit() {
 		return []gitrepo.Remote{{Name: "origin", URL: "git@github.example.com:acme/app.git"}}, nil
 	}
 	f.git.InspectStub = func(_ context.Context, path string) (gitrepo.LocalState, error) {
+		f.mu.Lock()
 		f.inspected = append(f.inspected, path)
+		f.mu.Unlock()
 		if err := f.inspectErr[path]; err != nil {
 			return gitrepo.LocalState{}, err
 		}
@@ -172,14 +180,14 @@ func (f *fixture) stubGit() {
 		return f.tip, f.tipErr
 	}
 	f.git.RemoveWorktreeStub = func(ctx context.Context, repo, path string) error {
-		f.calls = append(f.calls, "remove-worktree "+repo+" "+path)
+		f.record("remove-worktree " + repo + " " + path)
 		if f.onRemove != nil {
 			f.onRemove(ctx)
 		}
 		return f.removeErr
 	}
 	f.git.DeleteBranchStub = func(ctx context.Context, repo, branch, expectSHA string) error {
-		f.calls = append(f.calls, "delete-branch "+repo+" "+branch+" "+expectSHA)
+		f.record("delete-branch " + repo + " " + branch + " " + expectSHA)
 		if f.onDelete != nil {
 			f.onDelete(ctx)
 		}
@@ -196,9 +204,12 @@ func (f *fixture) stubForge() {
 		return r.existsErr[p]
 	}
 	f.forge.ChangesStub = func(ctx context.Context, p forge.Project, sha string) ([]forge.Change, error) {
-		if f.duringForge != nil {
-			f.duringForge()
-			f.duringForge = nil
+		f.mu.Lock()
+		during := f.duringForge
+		f.duringForge = nil
+		f.mu.Unlock()
+		if during != nil {
+			during()
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -245,16 +256,66 @@ func (f *fixture) stubForge() {
 	}
 }
 
-// run processes repoDir and returns the rows emitted.
-func (f *fixture) run(ctx context.Context) ([]cleanup.Row, error) {
+func (f *fixture) record(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+}
+
+// engine returns an Engine over the fixture.
+func (f *fixture) engine() *cleanup.Engine {
 	e, err := cleanup.New(f.git, f.forge, func(remotes []gitrepo.Remote) []forge.Project {
+		f.mu.Lock()
+		defer f.mu.Unlock()
 		f.gotRemotes = remotes
 		return f.projects
 	}, f.opts)
 	Expect(err).NotTo(HaveOccurred())
-	var rows []cleanup.Row
-	err = e.Repo(ctx, repoDir, func(r cleanup.Row) { rows = append(rows, r) })
-	return rows, err
+	return e
+}
+
+// run processes repoDir and returns the rows emitted.
+func (f *fixture) run(ctx context.Context) ([]cleanup.Row, error) {
+	var rows rowLog
+	err := f.engine().Repo(ctx, repoDir, rows.emit)
+	return rows.all(), err
+}
+
+// scan processes repos with Scan and returns the rows emitted. Every
+// repository has the worktrees and remotes of repoDir.
+func (f *fixture) scan(ctx context.Context, repos ...string) ([]cleanup.Row, error) {
+	var rows rowLog
+	err := f.engine().Scan(ctx, repos, rows.emit)
+	return rows.all(), err
+}
+
+// rowLog collects the rows an engine emits, from any goroutine.
+type rowLog struct {
+	mu   sync.Mutex
+	rows []cleanup.Row
+}
+
+func (l *rowLog) emit(r cleanup.Row) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.rows = append(l.rows, r)
+}
+
+func (l *rowLog) all() []cleanup.Row {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.rows)
+}
+
+// siblings returns n linked worktrees beside linkedPath, each on a branch of
+// its own at head.
+func siblings(n int) []gitrepo.Worktree {
+	out := make([]gitrepo.Worktree, n)
+	for i := range n {
+		name := fmt.Sprintf("sibling%d", i)
+		out[i] = gitrepo.Worktree{Path: "/src/worktrees/" + name, Head: head, Branch: name}
+	}
+	return out
 }
 
 // outcome is the part of a row a spec chooses.

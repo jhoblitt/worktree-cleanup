@@ -8,6 +8,9 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// MaxInFlight caps the requests in flight to one host.
+const MaxInFlight = maxInFlight
+
 // RESTOptions returns the options c builds a host's REST client with.
 func (c *Client) RESTOptions(host string) api.ClientOptions {
 	return c.restOptions(host, "")

@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cli/go-gh/v2/pkg/api"
-
 	"github.com/jhoblitt/worktree-cleanup/internal/forge"
 )
 
@@ -31,7 +29,7 @@ type searchHit struct {
 // searchTarget is a project as a search names it.
 type searchTarget struct {
 	project forge.Project
-	rc      *api.RESTClient
+	host    *hostClient
 	// repo is the project's API path, repos/{owner}/{repo}.
 	repo string
 	// name is the full name GitHub reports for the project, which differs
@@ -71,7 +69,7 @@ func (c *Client) ClosedChanges(ctx context.Context, projects []forge.Project, sh
 }
 
 func (c *Client) searchTarget(ctx context.Context, p forge.Project) (searchTarget, error) {
-	rc, repo, err := c.repoAPI(p)
+	h, repo, err := c.repoAPI(p)
 	if err != nil {
 		return searchTarget{}, err
 	}
@@ -79,7 +77,7 @@ func (c *Client) searchTarget(ctx context.Context, p forge.Project) (searchTarge
 	if err != nil {
 		return searchTarget{}, err
 	}
-	return searchTarget{project: p, rc: rc, repo: repo, name: cmp.Or(lookup.FullName, p.Path)}, nil
+	return searchTarget{project: p, host: h, repo: repo, name: cmp.Or(lookup.FullName, p.Path)}, nil
 }
 
 // searchHost searches the targets, all on one host, for sha and adds each
@@ -97,7 +95,7 @@ func searchHost(ctx context.Context, targets []searchTarget, sha string, found m
 	}
 	fetched := make(map[pull]bool)
 	for _, q := range searchQueries(sha, names) {
-		hits, err := search(ctx, targets[0].rc, q)
+		hits, err := search(ctx, targets[0].host, q)
 		if err != nil {
 			return err
 		}
@@ -124,7 +122,7 @@ func searchHost(ctx context.Context, targets []searchTarget, sha string, found m
 // a search hit lacks.
 func fetchPull(ctx context.Context, t searchTarget, number int) (forge.Change, error) {
 	var pr pullRequest
-	if _, err := get(ctx, t.rc, nil, t.repo+"/pulls/"+strconv.Itoa(number), &pr); err != nil {
+	if _, err := get(ctx, t.host, nil, t.repo+"/pulls/"+strconv.Itoa(number), &pr); err != nil {
 		return forge.Change{}, fmt.Errorf("fetching pull request #%d in %s: %w", number, t.project, err)
 	}
 	ch, err := pr.change()
@@ -156,12 +154,12 @@ func searchQueries(sha string, names []string) []string {
 	return append(queries, q)
 }
 
-func search(ctx context.Context, rc *api.RESTClient, q string) ([]searchHit, error) {
+func search(ctx context.Context, h *hostClient, q string) ([]searchHit, error) {
 	query := url.Values{"q": {q}, "per_page": {"100"}}
 	var hits []searchHit
 	for page := "search/issues?" + query.Encode(); page != ""; {
 		var result searchResult
-		next, err := get(ctx, rc, searchLimiter, page, &result)
+		next, err := get(ctx, h, searchLimiter, page, &result)
 		if err != nil {
 			return nil, err
 		}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jhoblitt/worktree-cleanup/internal/forge"
@@ -142,19 +143,19 @@ func (s *scan) forgeDecision(ctx context.Context, row Row) Row {
 	// can neither list a change for it nor contain it in a branch.
 	var holders []forge.Project
 	var listed []projectChanges
-	for _, p := range live {
-		changes, err := s.e.forge.Changes(ctx, p, head)
-		if errors.Is(err, forge.ErrCommitUnknown) {
+	for i, answer := range s.changesOf(ctx, live, head) {
+		p := live[i]
+		if errors.Is(answer.err, forge.ErrCommitUnknown) {
 			continue
 		}
-		if err != nil {
-			return row.fail(err)
+		if answer.err != nil {
+			return row.fail(answer.err)
 		}
 		holders = append(holders, p)
-		if decided, ok := openOrUnknown(row, p, changes); ok {
+		if decided, ok := openOrUnknown(row, p, answer.changes); ok {
 			return decided
 		}
-		listed = append(listed, projectChanges{project: p, changes: changes})
+		listed = append(listed, projectChanges{project: p, changes: answer.changes})
 	}
 	if decided, ok := s.containedIn(ctx, row, listed); ok {
 		return decided
@@ -179,6 +180,25 @@ func (s *scan) forgeDecision(ctx context.Context, row Row) Row {
 		return row.keep("HEAD not on forge (never pushed?)", nil)
 	}
 	return s.closedDecision(ctx, row, holders)
+}
+
+type changesAnswer struct {
+	changes []forge.Change
+	err     error
+}
+
+// changesOf asks every project at once for the changes containing sha and
+// returns their answers in projects' order.
+func (s *scan) changesOf(ctx context.Context, projects []forge.Project, sha string) []changesAnswer {
+	answers := make([]changesAnswer, len(projects))
+	var wg sync.WaitGroup
+	for i, p := range projects {
+		wg.Go(func() {
+			answers[i].changes, answers[i].err = s.e.forge.Changes(ctx, p, sha)
+		})
+	}
+	wg.Wait()
+	return answers
 }
 
 // closedDecision asks holders, the projects holding row.Head, for the
@@ -258,10 +278,20 @@ func (s *scan) defaultBranch(ctx context.Context, p forge.Project) (string, erro
 	if err != nil {
 		return "", err
 	}
+	s.branchesMu.Lock()
+	defer s.branchesMu.Unlock()
 	if !slices.Contains(s.defaultBranches, branch) {
 		s.defaultBranches = append(s.defaultBranches, branch)
 	}
 	return branch, nil
+}
+
+// isDefaultBranch reports whether the forge has named branch as a default
+// branch during the pass.
+func (s *scan) isDefaultBranch(branch string) bool {
+	s.branchesMu.Lock()
+	defer s.branchesMu.Unlock()
+	return slices.Contains(s.defaultBranches, branch)
 }
 
 // liveProjects returns the scan's projects that exist, asking the forge on
@@ -269,6 +299,8 @@ func (s *scan) defaultBranch(ctx context.Context, p forge.Project) (string, erro
 // is returned for every worktree, because the project it hides might hold an
 // open change.
 func (s *scan) liveProjects(ctx context.Context) ([]forge.Project, error) {
+	s.probe.Lock()
+	defer s.probe.Unlock()
 	if s.probed {
 		return s.live, s.probeErr
 	}

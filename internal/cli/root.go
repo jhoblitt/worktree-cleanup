@@ -78,7 +78,8 @@ worktree saying what was done and why. Without --prune nothing is changed.`,
 	f.StringSlice("disposable", cleanup.DefaultDisposable,
 		"gitignore-style patterns for the ignored files a removable worktree may hold; "+
 			"replaces the default list (WORKTREE_CLEANUP_DISPOSABLE, space-separated)")
-	f.Int("concurrency", 4, "repositories scanned at once (WORKTREE_CLEANUP_CONCURRENCY)")
+	f.Int("concurrency", 16,
+		"worktrees decided at once, across all repositories (WORKTREE_CLEANUP_CONCURRENCY)")
 	f.String("format", formatText, "row format on stdout: text or json (WORKTREE_CLEANUP_FORMAT)")
 
 	return cmd

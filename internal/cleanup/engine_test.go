@@ -76,7 +76,7 @@ var _ = Describe("Engine.Repo", func() {
 		_, first := f.forge.ExistsArgsForCall(0)
 		_, then := f.forge.ExistsArgsForCall(1)
 		Expect([]forge.Project{first, then}).To(Equal([]forge.Project{upstream, fork}))
-		Expect(f.forge.ChangesCallCount()).To(Equal(2), "one per worktree, upstream only")
+		Expect(f.forge.ChangesCallCount()).To(Equal(1), "upstream only, about the HEAD both worktrees share")
 	})
 
 	It("returns the error when the worktrees cannot be listed", func(ctx SpecContext) {

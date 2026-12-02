@@ -43,17 +43,29 @@ type Client struct {
 	opts Options
 
 	hostsMu sync.Mutex
-	hosts   map[string]*api.RESTClient
+	hosts   map[string]*hostClient
 
 	reposMu sync.Mutex
 	repos   map[forge.Project]repoLookup
+}
+
+// maxInFlight caps the requests in flight to one host, however many
+// callers ask at once, below what trips GitHub's secondary rate limit on
+// concurrent requests.
+const maxInFlight = 16
+
+// hostClient is the REST client for one GitHub host.
+type hostClient struct {
+	rc *api.RESTClient
+	// slots holds a token for each of the host's requests in flight.
+	slots chan struct{}
 }
 
 // New returns a Client configured by opts.
 func New(opts Options) *Client {
 	return &Client{
 		opts:  opts,
-		hosts: make(map[string]*api.RESTClient),
+		hosts: make(map[string]*hostClient),
 		repos: make(map[forge.Project]repoLookup),
 	}
 }
@@ -68,9 +80,8 @@ func KnownHosts() []string {
 // whether one was sought.
 var tokenForHost = auth.TokenForHost
 
-// repoAPI returns the REST client for p's host and p's API path,
-// repos/{owner}/{repo}.
-func (c *Client) repoAPI(p forge.Project) (*api.RESTClient, string, error) {
+// repoAPI returns p's host and p's API path, repos/{owner}/{repo}.
+func (c *Client) repoAPI(p forge.Project) (*hostClient, string, error) {
 	// Checked first and never echoed: a host carrying userinfo would put a
 	// credential in this error, and go-gh's errors print request URLs whole.
 	if !isBareHostname(p.Host) {
@@ -87,11 +98,11 @@ func (c *Client) repoAPI(p forge.Project) (*api.RESTClient, string, error) {
 	}) {
 		return nil, "", fmt.Errorf("project %s: path is not owner/repo", p)
 	}
-	rc, err := c.restClient(p.Host)
+	h, err := c.hostClient(p.Host)
 	if err != nil {
 		return nil, "", err
 	}
-	return rc, "repos/" + escapePath(p.Path), nil
+	return h, "repos/" + escapePath(p.Path), nil
 }
 
 // isBareHostname reports whether host is a hostname alone: no scheme,
@@ -109,13 +120,13 @@ func isConfiguredHost(host string) bool {
 		slices.ContainsFunc(KnownHosts(), func(h string) bool { return strings.EqualFold(h, host) })
 }
 
-func (c *Client) restClient(host string) (*api.RESTClient, error) {
+func (c *Client) hostClient(host string) (*hostClient, error) {
 	// Held across construction, which may run `gh auth token`, so each host
 	// resolves its token once.
 	c.hostsMu.Lock()
 	defer c.hostsMu.Unlock()
-	if rc, ok := c.hosts[host]; ok {
-		return rc, nil
+	if h, ok := c.hosts[host]; ok {
+		return h, nil
 	}
 	// A remote can name any host, and go-gh hands GH_ENTERPRISE_TOKEN to
 	// every host that is not github.com; only a host the user configured gh
@@ -139,8 +150,9 @@ func (c *Client) restClient(host string) (*api.RESTClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating github client for %s: %w", host, err)
 	}
-	c.hosts[host] = rc
-	return rc, nil
+	h := &hostClient{rc: rc, slots: make(chan struct{}, maxInFlight)}
+	c.hosts[host] = h
+	return h, nil
 }
 
 // httpTimeout bounds each request, so a host that stops answering fails the
@@ -178,14 +190,14 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // URL, and decodes the JSON body into v. It returns the next page's URL,
 // empty on the last page. A non-nil limiter is waited on before every
 // attempt, retries included.
-func get(ctx context.Context, rc *api.RESTClient, limiter *rate.Limiter, path string, v any) (string, error) {
+func get(ctx context.Context, h *hostClient, limiter *rate.Limiter, path string, v any) (string, error) {
 	for attempt := 1; ; attempt++ {
 		if limiter != nil {
 			if err := limiter.Wait(ctx); err != nil {
 				return "", fmt.Errorf("waiting for search rate limit: %w", err)
 			}
 		}
-		resp, err := rc.RequestWithContext(ctx, http.MethodGet, path, nil)
+		resp, err := h.request(ctx, path)
 		if err == nil {
 			return decode(resp, v)
 		}
@@ -211,6 +223,18 @@ func get(ctx context.Context, rc *api.RESTClient, limiter *rate.Limiter, path st
 			return "", fmt.Errorf("waiting %s for github rate limit: %w", wait, err)
 		}
 	}
+}
+
+// request GETs path once its turn among the host's requests in flight
+// comes, holding the turn until the response arrives.
+func (h *hostClient) request(ctx context.Context, path string) (*http.Response, error) {
+	select {
+	case h.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("waiting to send a request: %w", ctx.Err())
+	}
+	defer func() { <-h.slots }()
+	return h.rc.RequestWithContext(ctx, http.MethodGet, path, nil)
 }
 
 func decode(resp *http.Response, v any) (string, error) {

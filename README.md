@@ -100,7 +100,7 @@ environment variables, then the config file, then defaults.
 | `--root` | none | Directory scanned for repositories; repeatable. A leading `~` is expanded. In the environment, separate several with spaces. |
 | `--min-idle` | `24h` | Keep a worktree whose git state changed more recently. |
 | `--disposable` | built-in list | Patterns for ignored files a removable worktree may hold. Replaces the built-in list. In the environment, separate several patterns with spaces. |
-| `--concurrency` | `4` | Repositories scanned at once. |
+| `--concurrency` | `16` | Worktrees decided at once, across all repositories. Whatever its value, at most 16 requests to one forge host are in flight at once, and removals within one repository run one at a time. |
 | `--format` | `text` | Row format on stdout: `text` or `json`. |
 | `--config` | none | YAML config file. |
 | `--log-level` | `info` | `debug`, `info`, `warn`, or `error`. Logs go to stderr. |
@@ -227,6 +227,9 @@ summary: removed=0 would-remove=2 keep=3 error=0
 Actions are `removed`, `would-remove` (dry run), `keep`, and `error`. When
 a worktree was removed but its branch could not be deleted, the reason
 ends in `; branch kept: <why>`.
+
+Rows are printed as worktrees are decided, many at once, so their order
+differs from run to run; the summary always comes last.
 
 With `--format json`, each row is one JSON object (`action`, `reason`,
 `repo`, `path`, `branch`, `head`, and `change_url` and `blocking` when

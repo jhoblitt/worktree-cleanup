@@ -4,12 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/jhoblitt/worktree-cleanup/internal/cleanup"
 	"github.com/jhoblitt/worktree-cleanup/internal/forge/github"
@@ -47,7 +44,7 @@ func run(ctx context.Context, s settings, args []string, wire func() deps, stdou
 	if err != nil {
 		return err
 	}
-	repos, err := discover(ctx, gitrepo.Git{}, args, s.roots)
+	repos, err := discover(ctx, gitrepo.Git{}, args, s.roots, s.concurrency)
 	if err != nil {
 		// A git command killed by the cancellation fails with its signal,
 		// not with the context's error.
@@ -58,18 +55,19 @@ func run(ctx context.Context, s settings, args []string, wire func() deps, stdou
 	}
 	d := wire()
 	engine, err := cleanup.New(d.git, d.forge, d.projects, cleanup.Options{
-		Prune:      s.prune,
-		MinIdle:    s.minIdle,
-		Disposable: s.disposable,
-		WorkDir:    workDir,
-		Now:        d.now,
+		Prune:       s.prune,
+		MinIdle:     s.minIdle,
+		Disposable:  s.disposable,
+		WorkDir:     workDir,
+		Concurrency: s.concurrency,
+		Now:         d.now,
 	})
 	if err != nil {
 		return err
 	}
 
 	p := newPrinter(stdout, s.format)
-	scanErr := scan(ctx, engine, repos, s.concurrency, p)
+	scanErr := engine.Scan(ctx, repos, p.row)
 	errorRows, printErr := p.summarize()
 	switch {
 	case scanErr != nil:
@@ -95,38 +93,4 @@ func workingDir() (string, error) {
 		return "", fmt.Errorf("resolving the working directory: %w", err)
 	}
 	return resolved, nil
-}
-
-// scan runs the engine over repos, at most limit at a time, sending every
-// row to p. A repository the engine cannot scan becomes an error row so the
-// others are still scanned; only cancellation stops the run, and then scan
-// returns ctx.Err().
-func scan(ctx context.Context, engine *cleanup.Engine, repos []string, limit int, p *printer) error {
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(limit)
-	for _, repo := range repos {
-		if gctx.Err() != nil {
-			break
-		}
-		g.Go(func() error {
-			// Go may have waited for a free slot past a cancellation.
-			if err := gctx.Err(); err != nil {
-				return err
-			}
-			slog.DebugContext(gctx, "scanning repository", slog.String("repo", repo))
-			err := engine.Repo(gctx, repo, p.row)
-			if ctxErr := gctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			if err != nil {
-				p.row(cleanup.Row{Action: cleanup.ActionError, Reason: err.Error(), Repo: repo, Path: repo})
-			}
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return err
-	}
-	// The loop stops early on a cancellation no goroutine saw.
-	return ctx.Err()
 }
