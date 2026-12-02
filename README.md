@@ -47,9 +47,27 @@ covers HEAD and its ancestors, not other local-only history. See
 
 ## Install
 
+Each [release](https://github.com/jhoblitt/worktree-cleanup/releases)
+publishes a linux/amd64 and a linux/arm64 archive with `worktree-cleanup` at
+its root, a `checksums.txt` over them, and a cosign keyless signature of that
+file:
+
+```sh
+v=0.1.0 arch=amd64
+curl -fsSLO "https://github.com/jhoblitt/worktree-cleanup/releases/download/v$v/worktree-cleanup_${v}_linux_$arch.tar.gz"
+curl -fsSLO "https://github.com/jhoblitt/worktree-cleanup/releases/download/v$v/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt
+tar -xzf "worktree-cleanup_${v}_linux_$arch.tar.gz" worktree-cleanup && install -m 0755 worktree-cleanup ~/bin/worktree-cleanup
+```
+
+Or install from source with the Go toolchain — no clone needed:
+
 ```sh
 go install github.com/jhoblitt/worktree-cleanup/cmd/worktree-cleanup@latest
 ```
+
+`@latest` resolves to the newest release; `@main` builds the newest commit,
+which may not be released yet.
 
 ## Usage
 
