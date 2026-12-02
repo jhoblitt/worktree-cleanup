@@ -10,6 +10,9 @@ import (
 
 type repository struct {
 	DefaultBranch string `json:"default_branch"`
+	// FullName is owner/repo as GitHub names the repository now, which a
+	// lookup by an older name also reports.
+	FullName string `json:"full_name"`
 }
 
 // repoLookup is a cached answer to GET repos/{path}: the repository, or

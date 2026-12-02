@@ -112,58 +112,14 @@ var _ = Describe("Changes", func() {
 		Entry("500", http.StatusInternalServerError, "Server Error"),
 	)
 
-	It("finds a pull request closed without merging through search", func(ctx SpecContext) {
+	It("answers no pull requests, without searching, when GitHub lists none for the commit", func(ctx SpecContext) {
 		fake.handle(pullsAPIPath, func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, []any{})
 		})
-		fake.handle(searchAPIPath, func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, searchFixture(17))
-		})
-		fake.handle(repoAPIPath+"/pulls/17", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, pullFixture(17, "closed", "", testPath, headSHA))
-		})
 
-		Expect(client.Changes(ctx, project, commitSHA)).To(Equal([]forge.Change{
-			{Number: 17, State: forge.Closed, Head: headSHA, URL: pullURL(17)},
-		}))
-		Expect(fake.queries(searchAPIPath)).To(HaveExactElements(
-			HaveKeyWithValue("q", ConsistOf("is:pr repo:"+testPath+" hash:"+commitSHA)),
-		))
-	})
-
-	It("fetches each pull request a search returns once, across pages", func(ctx SpecContext) {
-		fake.handle(pullsAPIPath, func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, []any{})
-		})
-		fake.handle(searchAPIPath, func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Get("page") == "2" {
-				writeJSON(w, http.StatusOK, searchFixture(17, 18))
-				return
-			}
-			setNextPage(w, r, r.URL.RawQuery+"&page=2")
-			writeJSON(w, http.StatusOK, searchFixture(17))
-		})
-		fake.handle(repoAPIPath+"/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
-			n, err := strconv.Atoi(r.PathValue("number"))
-			Expect(err).NotTo(HaveOccurred())
-			writeJSON(w, http.StatusOK, pullFixture(n, "closed", "", testPath, headSHA))
-		})
-
-		changes, err := client.Changes(ctx, project, commitSHA)
-
-		Expect(err).NotTo(HaveOccurred())
-		Expect(changes).To(HaveExactElements(HaveField("Number", 17), HaveField("Number", 18)))
-		Expect(fake.hits(searchAPIPath)).To(Equal(2))
-		Expect(fake.hits(repoAPIPath + "/pulls/17")).To(Equal(1))
-	})
-
-	It("does not search when the commit's pull requests are found", func(ctx SpecContext) {
-		fake.handle(pullsAPIPath, func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, []any{pullFixture(5, "closed", mergedAt, testPath, headSHA)})
-		})
-
-		Expect(client.Changes(ctx, project, commitSHA)).To(HaveLen(1))
+		Expect(client.Changes(ctx, project, commitSHA)).To(BeEmpty())
 		Expect(fake.hits(searchAPIPath)).To(BeZero())
+		Expect(fake.recorded()).To(HaveLen(1), "the commit's pull requests alone")
 	})
 
 	It("rejects a pull request in a state it does not recognize", func(ctx SpecContext) {

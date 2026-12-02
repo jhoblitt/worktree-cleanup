@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 
 	"github.com/jhoblitt/worktree-cleanup/internal/cleanup"
 	"github.com/jhoblitt/worktree-cleanup/internal/forge"
@@ -27,8 +28,12 @@ func (r router) client(p forge.Project) (cleanup.Forge, error) {
 	case forge.GitLab:
 		return r.gitlab, nil
 	default:
-		return nil, fmt.Errorf("project %s: no client for forge %s", p, p.Kind)
+		return nil, noClient(p)
 	}
+}
+
+func noClient(p forge.Project) error {
+	return fmt.Errorf("project %s: no client for forge %s", p, p.Kind)
 }
 
 // Exists implements cleanup.Forge.
@@ -47,6 +52,37 @@ func (r router) Changes(ctx context.Context, p forge.Project, sha string) ([]for
 		return nil, err
 	}
 	return c.Changes(ctx, p, sha)
+}
+
+// ClosedChanges implements cleanup.Forge, asking each forge's client once,
+// about its own projects.
+func (r router) ClosedChanges(ctx context.Context, projects []forge.Project, sha string) (map[forge.Project][]forge.Change, error) {
+	var github, gitlab []forge.Project
+	for _, p := range projects {
+		switch p.Kind {
+		case forge.GitHub:
+			github = append(github, p)
+		case forge.GitLab:
+			gitlab = append(gitlab, p)
+		default:
+			return nil, noClient(p)
+		}
+	}
+	found := make(map[forge.Project][]forge.Change)
+	for _, ask := range []struct {
+		client   cleanup.Forge
+		projects []forge.Project
+	}{{r.github, github}, {r.gitlab, gitlab}} {
+		if len(ask.projects) == 0 {
+			continue
+		}
+		changes, err := ask.client.ClosedChanges(ctx, ask.projects, sha)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(found, changes)
+	}
+	return found, nil
 }
 
 // Contains implements cleanup.Forge.

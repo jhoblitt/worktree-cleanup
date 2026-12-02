@@ -188,13 +188,14 @@ Keep reasons:
     a project the remotes name.
 15. `open PR #N` or `open MR !N`: a pull or merge request containing HEAD is
     still open.
-16. A removal reason, if one applies:
-    - `merged PR #N` or `merged MR !N`: HEAD is contained in the head of a
-      merged pull or merge request.
-    - `closed PR #N` or `closed MR !N`: the same, for one closed without
-      merging.
-    - `on <branch>`: HEAD is contained in the project's default branch;
-      tried only when no merged or closed change contains HEAD.
+16. A removal reason, if one applies, tried in this order:
+    - `merged PR #N`, `merged MR !N`, or `closed MR !N`: HEAD is contained
+      in the head of a merged pull or merge request, or of a merge request
+      closed without merging.
+    - `on <branch>`: HEAD is contained in the project's default branch.
+    - `closed PR #N`: HEAD is contained in the head of a pull request
+      closed without merging. GitHub finds those only through its search
+      API, which allows 30 requests a minute, so they are looked for last.
 17. `HEAD not on forge (never pushed?)`: no project holds HEAD.
 18. `no merged/closed change contains HEAD`: some project holds HEAD but
     none of the above applied.

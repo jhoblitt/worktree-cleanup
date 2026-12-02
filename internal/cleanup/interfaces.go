@@ -32,10 +32,15 @@ var _ Git = gitrepo.Git{}
 // forge.ErrCommitUnknown when the project does not hold a commit they were
 // asked about; Contains reports commits sharing no history as (false, nil).
 //
+// ClosedChanges returns, by project, the changes containing a commit that
+// Changes may omit: on GitHub, pull requests closed without merging. It is
+// the costliest question, asked once for several projects together.
+//
 //counterfeiter:generate . Forge
 type Forge interface {
 	Exists(ctx context.Context, p forge.Project) error
 	Changes(ctx context.Context, p forge.Project, sha string) ([]forge.Change, error)
+	ClosedChanges(ctx context.Context, projects []forge.Project, sha string) (map[forge.Project][]forge.Change, error)
 	Contains(ctx context.Context, p forge.Project, ancestor, descendant string) (bool, error)
 	DefaultBranch(ctx context.Context, p forge.Project) (string, error)
 }

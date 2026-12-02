@@ -25,6 +25,21 @@ type FakeForge struct {
 		result1 []forge.Change
 		result2 error
 	}
+	ClosedChangesStub        func(context.Context, []forge.Project, string) (map[forge.Project][]forge.Change, error)
+	closedChangesMutex       sync.RWMutex
+	closedChangesArgsForCall []struct {
+		arg1 context.Context
+		arg2 []forge.Project
+		arg3 string
+	}
+	closedChangesReturns struct {
+		result1 map[forge.Project][]forge.Change
+		result2 error
+	}
+	closedChangesReturnsOnCall map[int]struct {
+		result1 map[forge.Project][]forge.Change
+		result2 error
+	}
 	ContainsStub        func(context.Context, forge.Project, string, string) (bool, error)
 	containsMutex       sync.RWMutex
 	containsArgsForCall []struct {
@@ -133,6 +148,77 @@ func (fake *FakeForge) ChangesReturnsOnCall(i int, result1 []forge.Change, resul
 	}
 	fake.changesReturnsOnCall[i] = struct {
 		result1 []forge.Change
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeForge) ClosedChanges(arg1 context.Context, arg2 []forge.Project, arg3 string) (map[forge.Project][]forge.Change, error) {
+	var arg2Copy []forge.Project
+	if arg2 != nil {
+		arg2Copy = make([]forge.Project, len(arg2))
+		copy(arg2Copy, arg2)
+	}
+	fake.closedChangesMutex.Lock()
+	ret, specificReturn := fake.closedChangesReturnsOnCall[len(fake.closedChangesArgsForCall)]
+	fake.closedChangesArgsForCall = append(fake.closedChangesArgsForCall, struct {
+		arg1 context.Context
+		arg2 []forge.Project
+		arg3 string
+	}{arg1, arg2Copy, arg3})
+	stub := fake.ClosedChangesStub
+	fakeReturns := fake.closedChangesReturns
+	fake.recordInvocation("ClosedChanges", []interface{}{arg1, arg2Copy, arg3})
+	fake.closedChangesMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeForge) ClosedChangesCallCount() int {
+	fake.closedChangesMutex.RLock()
+	defer fake.closedChangesMutex.RUnlock()
+	return len(fake.closedChangesArgsForCall)
+}
+
+func (fake *FakeForge) ClosedChangesCalls(stub func(context.Context, []forge.Project, string) (map[forge.Project][]forge.Change, error)) {
+	fake.closedChangesMutex.Lock()
+	defer fake.closedChangesMutex.Unlock()
+	fake.ClosedChangesStub = stub
+}
+
+func (fake *FakeForge) ClosedChangesArgsForCall(i int) (context.Context, []forge.Project, string) {
+	fake.closedChangesMutex.RLock()
+	defer fake.closedChangesMutex.RUnlock()
+	argsForCall := fake.closedChangesArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeForge) ClosedChangesReturns(result1 map[forge.Project][]forge.Change, result2 error) {
+	fake.closedChangesMutex.Lock()
+	defer fake.closedChangesMutex.Unlock()
+	fake.ClosedChangesStub = nil
+	fake.closedChangesReturns = struct {
+		result1 map[forge.Project][]forge.Change
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeForge) ClosedChangesReturnsOnCall(i int, result1 map[forge.Project][]forge.Change, result2 error) {
+	fake.closedChangesMutex.Lock()
+	defer fake.closedChangesMutex.Unlock()
+	fake.ClosedChangesStub = nil
+	if fake.closedChangesReturnsOnCall == nil {
+		fake.closedChangesReturnsOnCall = make(map[int]struct {
+			result1 map[forge.Project][]forge.Change
+			result2 error
+		})
+	}
+	fake.closedChangesReturnsOnCall[i] = struct {
+		result1 map[forge.Project][]forge.Change
 		result2 error
 	}{result1, result2}
 }

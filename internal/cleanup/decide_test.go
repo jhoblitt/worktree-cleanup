@@ -185,6 +185,38 @@ var _ = Describe("deciding a linked worktree", func() {
 				f.remote.contains[revision{upstream, "main"}] = false
 			},
 			keep("no merged/closed change contains HEAD")),
+
+		// The last resort: changes only ClosedChanges finds.
+		Entry("a closed PR only the search finds, whose head contains HEAD",
+			func(f *fixture) {
+				f.closedPR()
+				f.remote.contains[revision{upstream, "main"}] = false
+			},
+			wouldRemove("closed PR #17", prURL(17))),
+		Entry("HEAD on the default branch as well as in a closed PR only the search finds",
+			func(f *fixture) { f.closedPR() },
+			wouldRemove("on main", "")),
+		Entry("an open PR only the search finds, beside a closed one containing HEAD",
+			func(f *fixture) {
+				f.closedPR()
+				f.remote.contains[revision{upstream, "main"}] = false
+				f.remote.closed[upstream] = append(f.remote.closed[upstream],
+					forge.Change{Number: 7, State: forge.Open, Head: moved, URL: prURL(7)})
+			},
+			keepFor("open PR #7", prURL(7))),
+		Entry("a closed PR only the search finds, whose head does not contain HEAD",
+			func(f *fixture) {
+				f.closedPR()
+				f.remote.contains[revision{upstream, "main"}] = false
+				f.remote.contains[revision{upstream, prHead}] = false
+			},
+			keep("no merged/closed change contains HEAD")),
+		Entry("a search that fails",
+			func(f *fixture) {
+				f.remote.contains[revision{upstream, "main"}] = false
+				f.remote.closedErr = errors.New("searching pull requests: 422 Validation Failed")
+			},
+			failed("searching pull requests: 422 Validation Failed")),
 		Entry("HEAD unknown to every project",
 			func(f *fixture) {
 				f.projects = []forge.Project{fork, upstream}
@@ -262,7 +294,35 @@ var _ = Describe("deciding a linked worktree", func() {
 		Expect(f.forge.ChangesCallCount()).To(Equal(1))
 		Expect(f.forge.ContainsCallCount()).To(BeZero())
 		Expect(f.forge.DefaultBranchCallCount()).To(Equal(1), "the default-branch check alone")
+		Expect(f.forge.ClosedChangesCallCount()).To(BeZero())
 	})
+
+	DescribeTable("does not search once a listed change or the default branch proves HEAD preserved",
+		func(ctx SpecContext, setup func(*fixture)) {
+			f.closedPR()
+			setup(f)
+
+			_, err := f.run(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.forge.ClosedChangesCallCount()).To(BeZero())
+		},
+		Entry("a merged PR whose head contains HEAD", func(f *fixture) { f.mergedPR() }),
+		Entry("HEAD on the default branch", func(*fixture) {}),
+	)
+
+	It("searches once, asking about the projects that hold HEAD, when nothing else proves it preserved",
+		func(ctx SpecContext) {
+			f.projects = []forge.Project{fork, upstream, gitlabProject}
+			f.remote.holding[gitlabProject] = nil
+			f.remote.contains[revision{upstream, "main"}] = false
+
+			_, err := f.run(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.forge.ClosedChangesCallCount()).To(Equal(1))
+			_, projects, sha := f.forge.ClosedChangesArgsForCall(0)
+			Expect(projects).To(Equal([]forge.Project{upstream, gitlabProject}))
+			Expect(sha).To(Equal(head))
+		})
 
 	It("asks no project for a default branch on behalf of a detached worktree", func(ctx SpecContext) {
 		f.linked.Branch, f.linked.Detached = "", true

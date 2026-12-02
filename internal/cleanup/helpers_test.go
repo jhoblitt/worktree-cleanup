@@ -61,6 +61,10 @@ type remoteState struct {
 	// it; every other project does not know head.
 	holding    map[forge.Project][]forge.Change
 	changesErr map[forge.Project]error
+	// closed maps a project to the changes containing head that only
+	// ClosedChanges finds.
+	closed    map[forge.Project][]forge.Change
+	closedErr error
 	// contains lists the revisions head is an ancestor of.
 	contains    map[revision]bool
 	unknown     map[revision]bool
@@ -128,6 +132,7 @@ func newFixture() *fixture {
 			existsErr:     map[forge.Project]error{},
 			holding:       map[forge.Project][]forge.Change{upstream: nil},
 			changesErr:    map[forge.Project]error{},
+			closed:        map[forge.Project][]forge.Change{},
 			contains:      map[revision]bool{{upstream, "main"}: true},
 			unknown:       map[revision]bool{},
 			containsErr:   map[revision]error{},
@@ -206,6 +211,18 @@ func (f *fixture) stubForge() {
 			return nil, fmt.Errorf("listing changes for %s in %s: %w", sha, p, forge.ErrCommitUnknown)
 		}
 		return changes, nil
+	}
+	f.forge.ClosedChangesStub = func(_ context.Context, projects []forge.Project, sha string) (map[forge.Project][]forge.Change, error) {
+		if r.closedErr != nil {
+			return nil, r.closedErr
+		}
+		found := make(map[forge.Project][]forge.Change)
+		for _, p := range projects {
+			if changes, ok := r.closed[p]; ok && sha == head {
+				found[p] = changes
+			}
+		}
+		return found, nil
 	}
 	f.forge.ContainsStub = func(_ context.Context, p forge.Project, ancestor, descendant string) (bool, error) {
 		at := revision{p, descendant}
@@ -298,5 +315,12 @@ func rowsAt(rows []cleanup.Row, path string) []cleanup.Row {
 // mergedPR makes upstream hold head in merged PR #12, whose head contains it.
 func (f *fixture) mergedPR() {
 	f.remote.holding[upstream] = []forge.Change{{Number: 12, State: forge.Merged, Head: prHead, URL: prURL(12)}}
+	f.remote.contains[revision{upstream, prHead}] = true
+}
+
+// closedPR makes upstream hold head in PR #17, closed without merging, whose
+// head contains it and which only ClosedChanges finds.
+func (f *fixture) closedPR() {
+	f.remote.closed[upstream] = []forge.Change{{Number: 17, State: forge.Closed, Head: prHead, URL: prURL(17)}}
 	f.remote.contains[revision{upstream, prHead}] = true
 }

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -154,6 +155,19 @@ var _ = Describe("Client.Changes", func() {
 
 		_, err := fake.client().Changes(ctx, testProject, headSHA)
 		Expect(err).To(MatchError(ContainSubstring(`unknown merge request state "archived"`)))
+	})
+})
+
+var _ = Describe("Client.ClosedChanges", func() {
+	It("finds nothing and asks GitLab nothing, Changes having listed closed merge requests already", func(ctx SpecContext) {
+		isolateEnv()
+		fake := newFakeGitLab("main")
+		var asked atomic.Int32
+		fake.handle("/", func(http.ResponseWriter, *http.Request) { asked.Add(1) })
+
+		Expect(fake.client().ClosedChanges(ctx, []forge.Project{testProject}, headSHA)).To(BeEmpty())
+		Expect(fake.projectRequests()).To(BeZero())
+		Expect(asked.Load()).To(BeZero())
 	})
 })
 

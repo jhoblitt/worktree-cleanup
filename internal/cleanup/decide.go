@@ -106,9 +106,10 @@ func roundedMinutes(d time.Duration) string {
 	return "0m"
 }
 
-type projectChange struct {
+// projectChanges are the changes one project lists for a commit.
+type projectChanges struct {
 	project forge.Project
-	change  forge.Change
+	changes []forge.Change
 }
 
 // forgeDecision asks the repository's forge projects whether row.Head is
@@ -140,7 +141,7 @@ func (s *scan) forgeDecision(ctx context.Context, row Row) Row {
 	// holders are the projects that hold head; a project that does not
 	// can neither list a change for it nor contain it in a branch.
 	var holders []forge.Project
-	var finished []projectChange
+	var listed []projectChanges
 	for _, p := range live {
 		changes, err := s.e.forge.Changes(ctx, p, head)
 		if errors.Is(err, forge.ErrCommitUnknown) {
@@ -150,28 +151,13 @@ func (s *scan) forgeDecision(ctx context.Context, row Row) Row {
 			return row.fail(err)
 		}
 		holders = append(holders, p)
-		for _, c := range changes {
-			switch c.State {
-			case forge.Open:
-				row.ChangeURL = c.URL
-				return row.keep(describe(p, c), nil)
-			case forge.Merged, forge.Closed:
-				finished = append(finished, projectChange{project: p, change: c})
-			default:
-				return row.fail(fmt.Errorf("%s in %s has unknown state %s", changeRef(p, c), p, c.State))
-			}
+		if decided, ok := openOrUnknown(row, p, changes); ok {
+			return decided
 		}
+		listed = append(listed, projectChanges{project: p, changes: changes})
 	}
-
-	for _, pc := range finished {
-		ok, err := s.contains(ctx, pc.project, head, pc.change.Head)
-		if err != nil {
-			return row.fail(err)
-		}
-		if ok {
-			row.Action, row.Reason, row.ChangeURL = ActionWouldRemove, describe(pc.project, pc.change), pc.change.URL
-			return row
-		}
+	if decided, ok := s.containedIn(ctx, row, listed); ok {
+		return decided
 	}
 
 	for _, p := range holders {
@@ -192,7 +178,64 @@ func (s *scan) forgeDecision(ctx context.Context, row Row) Row {
 	if len(holders) == 0 {
 		return row.keep("HEAD not on forge (never pushed?)", nil)
 	}
+	return s.closedDecision(ctx, row, holders)
+}
+
+// closedDecision asks holders, the projects holding row.Head, for the
+// changes containing it that Changes omits. Asking is the forge's costliest
+// question, so it comes last in the forge stage, once for all of them.
+func (s *scan) closedDecision(ctx context.Context, row Row, holders []forge.Project) Row {
+	closed, err := s.e.forge.ClosedChanges(ctx, holders, row.Head)
+	if err != nil {
+		return row.fail(err)
+	}
+	var listed []projectChanges
+	for _, p := range holders {
+		if decided, ok := openOrUnknown(row, p, closed[p]); ok {
+			return decided
+		}
+		listed = append(listed, projectChanges{project: p, changes: closed[p]})
+	}
+	if decided, ok := s.containedIn(ctx, row, listed); ok {
+		return decided
+	}
 	return row.keep("no merged/closed change contains HEAD", nil)
+}
+
+// openOrUnknown returns the row a change of p's decides on its state alone:
+// a keep for the first open one, or an error for one in a state the engine
+// does not know. ok is false when every change is merged or closed.
+func openOrUnknown(row Row, p forge.Project, changes []forge.Change) (decided Row, ok bool) {
+	for _, c := range changes {
+		switch c.State {
+		case forge.Open:
+			row.ChangeURL = c.URL
+			return row.keep(describe(p, c), nil), true
+		case forge.Merged, forge.Closed:
+		default:
+			return row.fail(fmt.Errorf("%s in %s has unknown state %s", changeRef(p, c), p, c.State)), true
+		}
+	}
+	return row, false
+}
+
+// containedIn returns a would-remove row for the first of listed's changes,
+// all merged or closed, whose head contains row.Head. ok is false when none
+// does.
+func (s *scan) containedIn(ctx context.Context, row Row, listed []projectChanges) (decided Row, ok bool) {
+	for _, l := range listed {
+		for _, c := range l.changes {
+			contained, err := s.contains(ctx, l.project, row.Head, c.Head)
+			if err != nil {
+				return row.fail(err), true
+			}
+			if contained {
+				row.Action, row.Reason, row.ChangeURL = ActionWouldRemove, describe(l.project, c), c.URL
+				return row, true
+			}
+		}
+	}
+	return row, false
 }
 
 // contains asks p whether descendant contains ancestor. A commit p does not
