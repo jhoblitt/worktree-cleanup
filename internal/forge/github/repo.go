@@ -10,6 +10,9 @@ import (
 
 type repository struct {
 	DefaultBranch string `json:"default_branch"`
+	// FullName is owner/repo as GitHub names the repository now, which a
+	// lookup by an older name also reports.
+	FullName string `json:"full_name"`
 }
 
 // repoLookup is a cached answer to GET repos/{path}: the repository, or
@@ -50,12 +53,12 @@ func (c *Client) repository(ctx context.Context, p forge.Project) (repository, e
 		return cached.repo, cached.err
 	}
 
-	rc, path, err := c.repoAPI(p)
+	h, path, err := c.repoAPI(p)
 	if err != nil {
 		return repository{}, err
 	}
 	var lookup repoLookup
-	_, err = get(ctx, rc, nil, path, &lookup.repo)
+	_, err = get(ctx, h, nil, path, &lookup.repo)
 	switch {
 	case hasStatus(err, http.StatusNotFound):
 		lookup = repoLookup{err: fmt.Errorf("looking up github project %s: %w: %w", p, forge.ErrProjectNotFound, err)}

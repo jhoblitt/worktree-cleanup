@@ -257,26 +257,36 @@ func pullFixture(number int, state, mergedAt, headRepo, head string) map[string]
 	}
 }
 
+// searchHit names a pull request a search returns: its repository, as
+// owner/repo, and its number.
+type searchHit struct {
+	repo   string
+	number int
+}
+
 // searchFixture is a search/issues response whose hits are the closed,
-// unmerged pull requests numbered.
-func searchFixture(numbers ...int) map[string]any {
-	items := make([]map[string]any, 0, len(numbers))
-	for _, n := range numbers {
+// unmerged pull requests named.
+func searchFixture(hits ...searchHit) map[string]any {
+	items := make([]map[string]any, 0, len(hits))
+	for _, h := range hits {
+		api := fmt.Sprintf("https://%s/api/v3/repos/%s", testHost, h.repo)
+		web := fmt.Sprintf("https://%s/%s/pull/%d", testHost, h.repo, h.number)
 		items = append(items, map[string]any{
-			"url":      fmt.Sprintf("https://%s/api/v3/repos/%s/issues/%d", testHost, testPath, n),
-			"html_url": pullURL(n),
-			"number":   n,
-			"state":    "closed",
-			"title":    fmt.Sprintf("Change %d", n),
+			"url":            fmt.Sprintf("%s/issues/%d", api, h.number),
+			"repository_url": api,
+			"html_url":       web,
+			"number":         h.number,
+			"state":          "closed",
+			"title":          fmt.Sprintf("Change %d", h.number),
 			"pull_request": map[string]any{
-				"url":       fmt.Sprintf("https://%s/api/v3/repos/%s/pulls/%d", testHost, testPath, n),
-				"html_url":  pullURL(n),
+				"url":       fmt.Sprintf("%s/pulls/%d", api, h.number),
+				"html_url":  web,
 				"merged_at": nil,
 			},
 		})
 	}
 	return map[string]any{
-		"total_count":        len(numbers),
+		"total_count":        len(hits),
 		"incomplete_results": false,
 		"items":              items,
 	}

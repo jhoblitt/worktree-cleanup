@@ -2,35 +2,38 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/jhoblitt/worktree-cleanup/internal/gitrepo"
 )
 
 // discover returns the repositories a run scans: those named in args or,
 // when args is empty, each root that is a repository and each of its
-// immediate subdirectories that is one.
+// immediate subdirectories that is one. With neither args nor roots, workDir
+// is the root, and finding no repository there is an error. discover runs
+// git for at most limit directories at once.
 //
 // A repository is returned once however many of its worktrees were found,
 // as the path of its main worktree, and the result is sorted. The main
 // worktree is the one path that removing a linked worktree cannot make
 // disappear, and the engine runs git there for the whole repository.
-func discover(ctx context.Context, g gitrepo.Git, args, roots []string) ([]string, error) {
+func discover(ctx context.Context, g gitrepo.Git, args, roots []string, workDir string, limit int) ([]string, error) {
 	if len(args) > 0 {
 		for _, dir := range args {
 			if !g.IsRepo(dir) {
 				return nil, fmt.Errorf("%s is not a git repository", dir)
 			}
 		}
-		return mainWorktrees(ctx, g, args, true)
+		return mainWorktrees(ctx, g, args, true, limit)
 	}
-	if len(roots) == 0 {
-		return nil, errors.New("no repositories to scan: name them as arguments or set --root")
+	defaulted := len(roots) == 0
+	if defaulted {
+		roots = []string{workDir}
 	}
 	var dirs []string
 	for _, root := range roots {
@@ -40,7 +43,11 @@ func discover(ctx context.Context, g gitrepo.Git, args, roots []string) ([]strin
 		}
 		dirs = append(dirs, found...)
 	}
-	return mainWorktrees(ctx, g, dirs, false)
+	repos, err := mainWorktrees(ctx, g, dirs, false, limit)
+	if err == nil && defaulted && len(repos) == 0 {
+		return nil, fmt.Errorf("no repositories found in %s: name them as arguments or set --root", workDir)
+	}
+	return repos, err
 }
 
 // reposUnder returns root, when it is a repository, and each immediate
@@ -62,27 +69,47 @@ func reposUnder(g gitrepo.Git, root string) ([]string, error) {
 	return dirs, nil
 }
 
+// identity is what identify found for one directory.
+type identity struct {
+	common, main string
+	err          error
+}
+
 // mainWorktrees returns the main worktree of each distinct repository among
 // dirs, sorted, with repositories told apart by their common git directory.
+// It identifies up to limit directories at once.
 //
-// A directory git cannot resolve fails the call when strict. Otherwise it is
-// skipped with a warning: a root can hold what is left of a worktree whose
-// repository is gone, and that must not stop the scan of everything else.
-func mainWorktrees(ctx context.Context, g gitrepo.Git, dirs []string, strict bool) ([]string, error) {
+// A directory git cannot resolve fails the call when strict, the first such
+// in dirs' order deciding the error. Otherwise it is skipped with a warning:
+// a root can hold what is left of a worktree whose repository is gone, and
+// that must not stop the scan of everything else.
+func mainWorktrees(ctx context.Context, g gitrepo.Git, dirs []string, strict bool, limit int) ([]string, error) {
+	found := make([]identity, len(dirs))
+	slots := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i, dir := range dirs {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			found[i].common, found[i].main, found[i].err = identify(ctx, g, dir)
+		})
+	}
+	wg.Wait()
+
 	seen := make(map[string]bool)
 	var repos []string
-	for _, dir := range dirs {
-		common, main, err := identify(ctx, g, dir)
-		if err != nil {
+	for i, dir := range dirs {
+		id := found[i]
+		if id.err != nil {
 			if strict || ctx.Err() != nil {
-				return nil, err
+				return nil, id.err
 			}
-			slog.WarnContext(ctx, "skipping directory", slog.String("dir", dir), slog.Any("error", err))
+			slog.WarnContext(ctx, "skipping directory", slog.String("dir", dir), slog.Any("error", id.err))
 			continue
 		}
-		if !seen[common] {
-			seen[common] = true
-			repos = append(repos, main)
+		if !seen[id.common] {
+			seen[id.common] = true
+			repos = append(repos, id.main)
 		}
 	}
 	slices.Sort(repos)

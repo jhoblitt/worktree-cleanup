@@ -8,9 +8,17 @@ import (
 )
 
 // remove re-verifies a would-remove row against the repository as it is
-// now, then removes the worktree and, only once that succeeded, its branch.
-// attempted reports whether git was asked to remove the worktree.
+// now, then removes the worktree and, only once that succeeded, its branch,
+// while no other removal in the repository is under way. attempted reports
+// whether git was asked to remove the worktree.
 func (s *scan) remove(ctx context.Context, row Row, wt gitrepo.Worktree) (out Row, attempted bool) {
+	select {
+	case s.removing <- struct{}{}:
+	case <-ctx.Done():
+		return row.fail(ctx.Err()), false
+	}
+	defer func() { <-s.removing }()
+
 	what, blocking, err := s.recheck(ctx, wt, row.Head)
 	if err != nil {
 		return row.fail(err), false
@@ -32,7 +40,7 @@ func (s *scan) remove(ctx context.Context, row Row, wt gitrepo.Worktree) (out Ro
 	// decide keeps a worktree on a default branch, but a forge may name a
 	// different default by the time HEAD is proven on it; no branch a forge
 	// named as its default is deleted.
-	if slices.Contains(s.defaultBranches, wt.Branch) {
+	if s.isDefaultBranch(wt.Branch) {
 		row.Reason += "; branch kept: default branch " + wt.Branch
 		return row, true
 	}

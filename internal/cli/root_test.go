@@ -22,12 +22,15 @@ import (
 )
 
 var _ = Describe("Run", func() {
-	It("asks for repositories or --root when given neither", func(ctx SpecContext) {
+	It("asks for repositories or --root when given neither and the working directory holds none", func(ctx SpecContext) {
+		dir := tempDir()
+		Expect(os.Mkdir(filepath.Join(dir, "notes"), 0o755)).To(Succeed())
+		GinkgoT().Chdir(dir)
 		var stdout, stderr bytes.Buffer
 
 		err := cli.Run(ctx, []string{}, nil, &stdout, &stderr)
 
-		Expect(err).To(MatchError("no repositories to scan: name them as arguments or set --root"))
+		Expect(err).To(MatchError("no repositories found in " + dir + ": name them as arguments or set --root"))
 		Expect(stdout.String()).To(BeEmpty())
 	})
 })
@@ -174,6 +177,27 @@ var _ = Describe("RunWith", func() {
 			Expect(w.scanned()).To(Equal([]string{alpha, beta}))
 		})
 
+		DescribeTable("scans the working directory when given no repositories and no root",
+			func(ctx SpecContext, layout func(dir string) []string) {
+				dir := tempDir()
+				want := layout(dir)
+				GinkgoT().Chdir(dir)
+
+				Expect(w.run(ctx)).To(Succeed(), "stderr: %s", w.stderr.String())
+				Expect(w.scanned()).To(ConsistOf(want))
+			},
+			Entry("for the repositories directly inside it", func(dir string) []string {
+				alpha, beta := newRepo(dir, "alpha"), newRepo(dir, "beta")
+				newRepo(filepath.Join(dir, "deeper"), "gamma")
+				return []string{alpha, beta}
+			}),
+			Entry("as a repository itself", func(dir string) []string {
+				git(dir, "init", "-q", "-b", "main")
+				git(dir, "commit", "-q", "--allow-empty", "-m", "initial")
+				return []string{dir, newRepo(dir, "nested")}
+			}),
+		)
+
 		It("scans a root that is itself a repository", func(ctx SpecContext) {
 			root := newRepo(tempDir(), "work")
 			nested := newRepo(root, "nested")
@@ -257,7 +281,8 @@ var _ = Describe("RunWith", func() {
 			}
 			w.mergedPR()
 
-			err := w.run(ctx, repo)
+			// One at a time, so the rows come in listing order.
+			err := w.run(ctx, "--concurrency", "1", repo)
 
 			Expect(err).To(MatchError("1 worktrees had errors"))
 			Expect(w.stdout.String()).To(Equal(
@@ -338,34 +363,41 @@ var _ = Describe("RunWith", func() {
 				return worktreesOf(repo), nil
 			}
 
-			err := w.run(ctx, "--root", root, "--concurrency", "1")
+			err := w.run(ctx, "--root", root)
 
 			Expect(err).To(MatchError("1 worktrees had errors"))
-			Expect(w.stdout.String()).To(Equal(
-				"error\tlisting worktrees of " + broken + ": exit status 128\t" + broken + "\t\t\t\n" +
-					"keep\tno forge remote\t" + fine + "-feature\tfeature\t" + head + "\t\n" +
-					"summary: removed=0 would-remove=0 keep=1 error=1\n"))
+			const summary = "summary: removed=0 would-remove=0 keep=1 error=1\n"
+			Expect(w.stdout.String()).To(HaveSuffix(summary))
+			Expect(strings.SplitAfter(strings.TrimSuffix(w.stdout.String(), summary), "\n")).To(ConsistOf(
+				"error\tlisting worktrees of "+broken+": exit status 128\t"+broken+"\t\t\t\n",
+				"keep\tno forge remote\t"+fine+"-feature\tfeature\t"+head+"\t\n",
+				""))
 		})
 
-		It("stops at a cancellation, keeping the rows already printed, and returns the context's error", func(specCtx SpecContext) {
-			root := tempDir()
-			first := newRepo(root, "first")
-			newRepo(root, "second")
-			ctx, cancel := context.WithCancel(specCtx)
-			defer cancel()
-			w.git.InspectStub = func(context.Context, string) (gitrepo.LocalState, error) {
-				cancel()
-				return idleState(), nil
-			}
+		It("stops deciding at a cancellation, keeping the rows already printed, and returns the context's error",
+			func(specCtx SpecContext) {
+				root := tempDir()
+				first := newRepo(root, "first")
+				second := newRepo(root, "second")
+				ctx, cancel := context.WithCancel(specCtx)
+				defer cancel()
+				w.git.InspectStub = func(context.Context, string) (gitrepo.LocalState, error) {
+					cancel()
+					return idleState(), nil
+				}
 
-			err := w.run(ctx, "--root", root, "--concurrency", "1")
+				err := w.run(ctx, "--root", root, "--concurrency", "1")
 
-			Expect(err).To(MatchError(context.Canceled))
-			Expect(w.scanned()).To(Equal([]string{first}))
-			Expect(w.stdout.String()).To(Equal(
-				"keep\tno forge remote\t" + first + "-feature\tfeature\t" + head + "\t\n" +
-					"summary: removed=0 would-remove=0 keep=1 error=0\n"))
-		})
+				Expect(err).To(MatchError(context.Canceled))
+				Expect(w.git.InspectCallCount()).To(Equal(1), "no worktree decided after the cancellation")
+				// Both repositories may be listed before either's worktree is
+				// decided; whichever was decided is the one row.
+				printed := func(repo string) string {
+					return "keep\tno forge remote\t" + repo + "-feature\tfeature\t" + head + "\t\n" +
+						"summary: removed=0 would-remove=0 keep=1 error=0\n"
+				}
+				Expect(w.stdout.String()).To(Or(Equal(printed(first)), Equal(printed(second))))
+			})
 
 		It("returns the context's error alone when canceled before scanning", func(specCtx SpecContext) {
 			repo := newRepo(tempDir(), "app")
@@ -379,16 +411,19 @@ var _ = Describe("RunWith", func() {
 			Expect(w.stdout.String()).To(BeEmpty())
 		})
 
-		It("scans at most --concurrency repositories at once", func(ctx SpecContext) {
+		It("decides at most --concurrency worktrees at once, across repositories", func(ctx SpecContext) {
 			root := tempDir()
-			for _, name := range []string{"a", "b", "c", "d"} {
+			for _, name := range []string{"a", "b", "c"} {
 				newRepo(root, name)
+			}
+			w.git.WorktreesStub = func(_ context.Context, repo string) ([]gitrepo.Worktree, error) {
+				return append(worktreesOf(repo), gitrepo.Worktree{Path: repo + "-fix", Head: head, Branch: "fix"}), nil
 			}
 			var inFlight, peak atomic.Int32
 			release := make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
 			DeferCleanup(unblock)
-			w.git.WorktreesStub = func(scanCtx context.Context, repo string) ([]gitrepo.Worktree, error) {
+			w.git.InspectStub = func(inspectCtx context.Context, _ string) (gitrepo.LocalState, error) {
 				n := inFlight.Add(1)
 				defer inFlight.Add(-1)
 				for {
@@ -399,25 +434,25 @@ var _ = Describe("RunWith", func() {
 				}
 				select {
 				case <-release:
-					return worktreesOf(repo), nil
-				case <-scanCtx.Done():
-					return nil, scanCtx.Err()
+					return idleState(), nil
+				case <-inspectCtx.Done():
+					return gitrepo.LocalState{}, inspectCtx.Err()
 				}
 			}
 			done := make(chan error, 1)
 			go func() {
 				defer GinkgoRecover()
-				done <- w.run(ctx, "--root", root, "--concurrency", "2")
+				done <- w.run(ctx, "--root", root, "--concurrency", "4")
 			}()
 
-			Eventually(inFlight.Load).WithTimeout(5 * time.Second).WithPolling(10 * time.Millisecond).Should(BeEquivalentTo(2))
-			Consistently(inFlight.Load).WithTimeout(200 * time.Millisecond).WithPolling(10 * time.Millisecond).Should(BeEquivalentTo(2))
+			Eventually(inFlight.Load).WithTimeout(5 * time.Second).WithPolling(10 * time.Millisecond).Should(BeEquivalentTo(4))
+			Consistently(inFlight.Load).WithTimeout(200 * time.Millisecond).WithPolling(10 * time.Millisecond).Should(BeEquivalentTo(4))
 			unblock()
 			var err error
 			Eventually(done).WithTimeout(5 * time.Second).WithPolling(10 * time.Millisecond).Should(Receive(&err))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(peak.Load()).To(BeEquivalentTo(2))
-			Expect(w.git.WorktreesCallCount()).To(Equal(4))
+			Expect(peak.Load()).To(BeEquivalentTo(4))
+			Expect(w.git.InspectCallCount()).To(Equal(6))
 		})
 
 		It("writes each row whole while repositories are scanned concurrently", func(ctx SpecContext) {

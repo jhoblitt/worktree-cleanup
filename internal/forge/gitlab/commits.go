@@ -54,6 +54,12 @@ func (c *Client) Changes(ctx context.Context, p forge.Project, sha string) ([]fo
 	return changes, nil
 }
 
+// ClosedChanges finds nothing and asks GitLab nothing: Changes already lists
+// the merge requests closed without merging.
+func (c *Client) ClosedChanges(context.Context, []forge.Project, string) (map[forge.Project][]forge.Change, error) {
+	return nil, nil
+}
+
 // Contains reports whether ancestor, a full commit SHA, is an ancestor of (or
 // equal to) descendant, a SHA or ref, in p; commits sharing no history are not.
 // Either side unknown to p yields an error wrapping forge.ErrCommitUnknown; a

@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 	"golang.org/x/time/rate"
 
+	"github.com/jhoblitt/worktree-cleanup/internal/forge"
 	"github.com/jhoblitt/worktree-cleanup/internal/forge/github"
 )
 
@@ -152,23 +153,25 @@ var _ = Describe("rate limiting", func() {
 
 	It("paces the searches of every client through one limiter", func(ctx SpecContext) {
 		DeferCleanup(github.SetSearchLimiter(rate.NewLimiter(rate.Every(time.Hour), 1)))
-		fake.handle(pullsAPIPath, func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, []any{})
+		fake.handle(repoAPIPath, func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, repoFixture(testHost, "main"))
 		})
 		fake.handle(searchAPIPath, func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, searchFixture())
 		})
-		Expect(client.Changes(ctx, project, commitSHA)).To(BeEmpty())
+		projects := []forge.Project{project}
+		Expect(client.ClosedChanges(ctx, projects, commitSHA)).To(BeEmpty())
 
 		other := fake.client()
 		waitCtx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() {
-			_, err := other.Changes(waitCtx, project, commitSHA)
+			_, err := other.ClosedChanges(waitCtx, projects, commitSHA)
 			done <- err
 		}()
 
-		Eventually(func() int { return fake.hits(pullsAPIPath) }).
+		// The other client looks the project up before it searches.
+		Eventually(func() int { return fake.hits(repoAPIPath) }).
 			WithTimeout(time.Second).WithPolling(10 * time.Millisecond).Should(Equal(2))
 		Consistently(done).WithTimeout(100 * time.Millisecond).WithPolling(10 * time.Millisecond).ShouldNot(Receive())
 		cancel()

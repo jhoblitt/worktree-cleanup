@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/cli/go-gh/v2/pkg/api"
-
 	"github.com/jhoblitt/worktree-cleanup/internal/forge"
 )
 
@@ -16,7 +14,7 @@ import (
 // answers a missing project with a 404 too, so the caller establishes p
 // exists with Exists first.
 func (c *Client) Contains(ctx context.Context, p forge.Project, ancestor, descendant string) (bool, error) {
-	rc, repo, err := c.repoAPI(p)
+	h, repo, err := c.repoAPI(p)
 	if err != nil {
 		return false, err
 	}
@@ -25,13 +23,13 @@ func (c *Client) Contains(ctx context.Context, p forge.Project, ancestor, descen
 		Status string `json:"status"`
 	}
 	path := repo + "/compare/" + escapePath(ancestor) + "..." + escapePath(descendant) + "?per_page=1"
-	_, err = get(ctx, rc, nil, path, &comparison)
+	_, err = get(ctx, h, nil, path, &comparison)
 	switch {
 	case hasStatus(err, http.StatusNotFound):
 		// GitHub answers 404 both for a commit it does not hold and for two
 		// commits with no common ancestor; only looking each one up tells
 		// them apart, and its 422 is the one sure sign of an unknown commit.
-		lookupErr := lookupCommits(ctx, rc, repo, ancestor, descendant)
+		lookupErr := lookupCommits(ctx, h, repo, ancestor, descendant)
 		switch {
 		case hasStatus(lookupErr, http.StatusUnprocessableEntity):
 			return false, fmt.Errorf("%s: %w: %w", op, forge.ErrCommitUnknown, lookupErr)
@@ -55,10 +53,10 @@ func (c *Client) Contains(ctx context.Context, p forge.Project, ancestor, descen
 
 // lookupCommits fetches each ref's commit in turn, stopping at the first
 // failure.
-func lookupCommits(ctx context.Context, rc *api.RESTClient, repo string, refs ...string) error {
+func lookupCommits(ctx context.Context, h *hostClient, repo string, refs ...string) error {
 	for _, ref := range refs {
 		var commit struct{}
-		if _, err := get(ctx, rc, nil, repo+"/commits/"+escapePath(ref), &commit); err != nil {
+		if _, err := get(ctx, h, nil, repo+"/commits/"+escapePath(ref), &commit); err != nil {
 			return fmt.Errorf("looking up commit %s: %w", ref, err)
 		}
 	}

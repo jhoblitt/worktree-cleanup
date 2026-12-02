@@ -41,8 +41,9 @@ func newRootCmd(stdin io.Reader, stdout, stderr io.Writer, wire func() deps) *co
 		Long: `Remove git worktrees whose GitHub PR or GitLab MR is merged or closed.
 
 Scans the linked worktrees of each repository named as an argument or, with
-none named, of each repository found by --root, and prints one row per
-worktree saying what was done and why. Without --prune nothing is changed.`,
+none named, of each repository found by --root, which defaults to the
+current directory, and prints one row per worktree saying what was done and
+why. Without --prune nothing is changed.`,
 		Args:          cobra.ArbitraryArgs,
 		Version:       version.String(),
 		SilenceUsage:  true,
@@ -72,13 +73,14 @@ worktree saying what was done and why. Without --prune nothing is changed.`,
 		"remove the worktrees found removable; without it nothing is changed (WORKTREE_CLEANUP_PRUNE)")
 	f.StringSlice("root", nil,
 		"directory that, with each immediate subdirectory, is scanned for repositories when none are named; "+
-			"repeatable (WORKTREE_CLEANUP_ROOT, space-separated)")
+			"repeatable; the current directory when unset (WORKTREE_CLEANUP_ROOT, space-separated)")
 	f.Duration("min-idle", 24*time.Hour,
 		"keep a worktree whose git state changed more recently than this (WORKTREE_CLEANUP_MIN_IDLE)")
 	f.StringSlice("disposable", cleanup.DefaultDisposable,
 		"gitignore-style patterns for the ignored files a removable worktree may hold; "+
 			"replaces the default list (WORKTREE_CLEANUP_DISPOSABLE, space-separated)")
-	f.Int("concurrency", 4, "repositories scanned at once (WORKTREE_CLEANUP_CONCURRENCY)")
+	f.Int("concurrency", 16,
+		"worktrees decided at once, across all repositories (WORKTREE_CLEANUP_CONCURRENCY)")
 	f.String("format", formatText, "row format on stdout: text or json (WORKTREE_CLEANUP_FORMAT)")
 
 	return cmd

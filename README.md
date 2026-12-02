@@ -77,10 +77,14 @@ worktree-cleanup [flags] [repo ...]
 
 Name repositories as arguments, or set `--root` to scan a directory: the
 directory itself and each of its immediate subdirectories are checked for
-being a repository. With neither, the command fails. Each worktree is
+being a repository. With neither, the current directory is scanned that
+way, and finding no repository there is an error. Each worktree is
 reported on one row, then a summary is printed.
 
 ```sh
+# dry run over the current directory's repository, or the ones directly inside it
+worktree-cleanup
+
 # dry run over every repository directly under ~/src
 worktree-cleanup --root ~/src
 
@@ -97,10 +101,10 @@ environment variables, then the config file, then defaults.
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--prune` | `false` | Remove the worktrees found removable. |
-| `--root` | none | Directory scanned for repositories; repeatable. A leading `~` is expanded. In the environment, separate several with spaces. |
+| `--root` | current directory | Directory scanned for repositories; repeatable. A leading `~` is expanded. In the environment, separate several with spaces. |
 | `--min-idle` | `24h` | Keep a worktree whose git state changed more recently. |
 | `--disposable` | built-in list | Patterns for ignored files a removable worktree may hold. Replaces the built-in list. In the environment, separate several patterns with spaces. |
-| `--concurrency` | `4` | Repositories scanned at once. |
+| `--concurrency` | `16` | Worktrees decided at once, across all repositories. Whatever its value, at most 16 requests to one forge host are in flight at once, and removals within one repository run one at a time. |
 | `--format` | `text` | Row format on stdout: `text` or `json`. |
 | `--config` | none | YAML config file. |
 | `--log-level` | `info` | `debug`, `info`, `warn`, or `error`. Logs go to stderr. |
@@ -188,13 +192,14 @@ Keep reasons:
     a project the remotes name.
 15. `open PR #N` or `open MR !N`: a pull or merge request containing HEAD is
     still open.
-16. A removal reason, if one applies:
-    - `merged PR #N` or `merged MR !N`: HEAD is contained in the head of a
-      merged pull or merge request.
-    - `closed PR #N` or `closed MR !N`: the same, for one closed without
-      merging.
-    - `on <branch>`: HEAD is contained in the project's default branch;
-      tried only when no merged or closed change contains HEAD.
+16. A removal reason, if one applies, tried in this order:
+    - `merged PR #N`, `merged MR !N`, or `closed MR !N`: HEAD is contained
+      in the head of a merged pull or merge request, or of a merge request
+      closed without merging.
+    - `on <branch>`: HEAD is contained in the project's default branch.
+    - `closed PR #N`: HEAD is contained in the head of a pull request
+      closed without merging. GitHub finds those only through its search
+      API, which allows 30 requests a minute, so they are looked for last.
 17. `HEAD not on forge (never pushed?)`: no project holds HEAD.
 18. `no merged/closed change contains HEAD`: some project holds HEAD but
     none of the above applied.
@@ -226,6 +231,9 @@ summary: removed=0 would-remove=2 keep=3 error=0
 Actions are `removed`, `would-remove` (dry run), `keep`, and `error`. When
 a worktree was removed but its branch could not be deleted, the reason
 ends in `; branch kept: <why>`.
+
+Rows are printed as worktrees are decided, many at once, so their order
+differs from run to run; the summary always comes last.
 
 With `--format json`, each row is one JSON object (`action`, `reason`,
 `repo`, `path`, `branch`, `head`, and `change_url` and `blocking` when

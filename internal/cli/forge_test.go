@@ -35,11 +35,15 @@ var _ = Describe("the forge router", func() {
 			used.ChangesReturns([]forge.Change{{Number: 12, State: forge.Merged, Head: prHead}}, nil)
 			used.ContainsReturns(true, nil)
 			used.DefaultBranchReturns("trunk", nil)
+			used.ClosedChangesReturns(map[forge.Project][]forge.Change{p: {{Number: 17, State: forge.Closed, Head: prHead}}}, nil)
 
 			Expect(router.Exists(ctx, p)).To(MatchError(missing))
 			changes, err := router.Changes(ctx, p, head)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(changes).To(Equal([]forge.Change{{Number: 12, State: forge.Merged, Head: prHead}}))
+			closed, err := router.ClosedChanges(ctx, []forge.Project{p}, head)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(closed).To(Equal(map[forge.Project][]forge.Change{p: {{Number: 17, State: forge.Closed, Head: prHead}}}))
 			contains, err := router.Contains(ctx, p, head, prHead)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(contains).To(BeTrue())
@@ -51,6 +55,8 @@ var _ = Describe("the forge router", func() {
 			Expect(gotProject).To(Equal(p))
 			_, gotProject, sha := used.ChangesArgsForCall(0)
 			Expect([]any{gotProject, sha}).To(Equal([]any{p, head}))
+			_, gotProjects, sha := used.ClosedChangesArgsForCall(0)
+			Expect([]any{gotProjects, sha}).To(Equal([]any{[]forge.Project{p}, head}))
 			_, gotProject, ancestor, descendant := used.ContainsArgsForCall(0)
 			Expect([]any{gotProject, ancestor, descendant}).To(Equal([]any{p, head, prHead}))
 			_, gotProject = used.DefaultBranchArgsForCall(0)
@@ -72,8 +78,39 @@ var _ = Describe("the forge router", func() {
 		Expect(err).To(MatchError(want))
 		_, err = router.DefaultBranch(ctx, p)
 		Expect(err).To(MatchError(want))
+		_, err = router.ClosedChanges(ctx, []forge.Project{upstream, p}, head)
+		Expect(err).To(MatchError(want))
 		Expect(github.Invocations()).To(BeEmpty())
 		Expect(gitlab.Invocations()).To(BeEmpty())
+	})
+
+	It("asks each forge's client once about its own projects and merges their answers", func(ctx SpecContext) {
+		fork := forge.Project{Kind: forge.GitHub, Host: "github.example.com", Path: "someone/app"}
+		github.ClosedChangesReturns(map[forge.Project][]forge.Change{fork: {{Number: 17, State: forge.Closed}}}, nil)
+		gitlab.ClosedChangesReturns(map[forge.Project][]forge.Change{gitlabProject: {{Number: 4, State: forge.Closed}}}, nil)
+
+		closed, err := router.ClosedChanges(ctx, []forge.Project{upstream, gitlabProject, fork}, head)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(closed).To(Equal(map[forge.Project][]forge.Change{
+			fork:          {{Number: 17, State: forge.Closed}},
+			gitlabProject: {{Number: 4, State: forge.Closed}},
+		}))
+		Expect(github.ClosedChangesCallCount()).To(Equal(1))
+		_, asked, _ := github.ClosedChangesArgsForCall(0)
+		Expect(asked).To(Equal([]forge.Project{upstream, fork}))
+		Expect(gitlab.ClosedChangesCallCount()).To(Equal(1))
+		_, asked, _ = gitlab.ClosedChangesArgsForCall(0)
+		Expect(asked).To(Equal([]forge.Project{gitlabProject}))
+	})
+
+	It("returns a client's failure to find closed changes", func(ctx SpecContext) {
+		failure := errors.New("searching pull requests: 422 Validation Failed")
+		github.ClosedChangesReturns(nil, failure)
+
+		_, err := router.ClosedChanges(ctx, []forge.Project{upstream, gitlabProject}, head)
+
+		Expect(err).To(MatchError(failure))
 	})
 })
 
