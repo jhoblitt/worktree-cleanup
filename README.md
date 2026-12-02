@@ -77,10 +77,14 @@ worktree-cleanup [flags] [repo ...]
 
 Name repositories as arguments, or set `--root` to scan a directory: the
 directory itself and each of its immediate subdirectories are checked for
-being a repository. With neither, the command fails. Each worktree is
+being a repository. With neither, the current directory is scanned that
+way, and finding no repository there is an error. Each worktree is
 reported on one row, then a summary is printed.
 
 ```sh
+# dry run over the current directory's repository, or the ones directly inside it
+worktree-cleanup
+
 # dry run over every repository directly under ~/src
 worktree-cleanup --root ~/src
 
@@ -97,7 +101,7 @@ environment variables, then the config file, then defaults.
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--prune` | `false` | Remove the worktrees found removable. |
-| `--root` | none | Directory scanned for repositories; repeatable. A leading `~` is expanded. In the environment, separate several with spaces. |
+| `--root` | current directory | Directory scanned for repositories; repeatable. A leading `~` is expanded. In the environment, separate several with spaces. |
 | `--min-idle` | `24h` | Keep a worktree whose git state changed more recently. |
 | `--disposable` | built-in list | Patterns for ignored files a removable worktree may hold. Replaces the built-in list. In the environment, separate several patterns with spaces. |
 | `--concurrency` | `16` | Worktrees decided at once, across all repositories. Whatever its value, at most 16 requests to one forge host are in flight at once, and removals within one repository run one at a time. |

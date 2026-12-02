@@ -36,15 +36,16 @@ func wire() deps {
 	}
 }
 
-// run finds the repositories args or s.roots name, scans them, and writes a
-// row per linked worktree and then the summary to stdout. It returns
-// ctx.Err() when canceled, and an error when any row is an error.
+// run finds the repositories args or s.roots name, or those in the working
+// directory, scans them, and writes a row per linked worktree and then the
+// summary to stdout. It returns ctx.Err() when canceled, and an error when
+// any row is an error.
 func run(ctx context.Context, s settings, args []string, wire func() deps, stdout io.Writer) error {
 	workDir, err := workingDir()
 	if err != nil {
 		return err
 	}
-	repos, err := discover(ctx, gitrepo.Git{}, args, s.roots, s.concurrency)
+	repos, err := discover(ctx, gitrepo.Git{}, args, s.roots, workDir, s.concurrency)
 	if err != nil {
 		// A git command killed by the cancellation fails with its signal,
 		// not with the context's error.

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,14 +14,15 @@ import (
 
 // discover returns the repositories a run scans: those named in args or,
 // when args is empty, each root that is a repository and each of its
-// immediate subdirectories that is one. It runs git for at most limit
-// directories at once.
+// immediate subdirectories that is one. With neither args nor roots, workDir
+// is the root, and finding no repository there is an error. discover runs
+// git for at most limit directories at once.
 //
 // A repository is returned once however many of its worktrees were found,
 // as the path of its main worktree, and the result is sorted. The main
 // worktree is the one path that removing a linked worktree cannot make
 // disappear, and the engine runs git there for the whole repository.
-func discover(ctx context.Context, g gitrepo.Git, args, roots []string, limit int) ([]string, error) {
+func discover(ctx context.Context, g gitrepo.Git, args, roots []string, workDir string, limit int) ([]string, error) {
 	if len(args) > 0 {
 		for _, dir := range args {
 			if !g.IsRepo(dir) {
@@ -31,8 +31,9 @@ func discover(ctx context.Context, g gitrepo.Git, args, roots []string, limit in
 		}
 		return mainWorktrees(ctx, g, args, true, limit)
 	}
-	if len(roots) == 0 {
-		return nil, errors.New("no repositories to scan: name them as arguments or set --root")
+	defaulted := len(roots) == 0
+	if defaulted {
+		roots = []string{workDir}
 	}
 	var dirs []string
 	for _, root := range roots {
@@ -42,7 +43,11 @@ func discover(ctx context.Context, g gitrepo.Git, args, roots []string, limit in
 		}
 		dirs = append(dirs, found...)
 	}
-	return mainWorktrees(ctx, g, dirs, false, limit)
+	repos, err := mainWorktrees(ctx, g, dirs, false, limit)
+	if err == nil && defaulted && len(repos) == 0 {
+		return nil, fmt.Errorf("no repositories found in %s: name them as arguments or set --root", workDir)
+	}
+	return repos, err
 }
 
 // reposUnder returns root, when it is a repository, and each immediate

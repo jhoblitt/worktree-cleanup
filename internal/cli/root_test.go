@@ -22,12 +22,15 @@ import (
 )
 
 var _ = Describe("Run", func() {
-	It("asks for repositories or --root when given neither", func(ctx SpecContext) {
+	It("asks for repositories or --root when given neither and the working directory holds none", func(ctx SpecContext) {
+		dir := tempDir()
+		Expect(os.Mkdir(filepath.Join(dir, "notes"), 0o755)).To(Succeed())
+		GinkgoT().Chdir(dir)
 		var stdout, stderr bytes.Buffer
 
 		err := cli.Run(ctx, []string{}, nil, &stdout, &stderr)
 
-		Expect(err).To(MatchError("no repositories to scan: name them as arguments or set --root"))
+		Expect(err).To(MatchError("no repositories found in " + dir + ": name them as arguments or set --root"))
 		Expect(stdout.String()).To(BeEmpty())
 	})
 })
@@ -173,6 +176,27 @@ var _ = Describe("RunWith", func() {
 			Expect(w.run(ctx, "--root", root, "--concurrency", "1")).To(Succeed())
 			Expect(w.scanned()).To(Equal([]string{alpha, beta}))
 		})
+
+		DescribeTable("scans the working directory when given no repositories and no root",
+			func(ctx SpecContext, layout func(dir string) []string) {
+				dir := tempDir()
+				want := layout(dir)
+				GinkgoT().Chdir(dir)
+
+				Expect(w.run(ctx)).To(Succeed(), "stderr: %s", w.stderr.String())
+				Expect(w.scanned()).To(ConsistOf(want))
+			},
+			Entry("for the repositories directly inside it", func(dir string) []string {
+				alpha, beta := newRepo(dir, "alpha"), newRepo(dir, "beta")
+				newRepo(filepath.Join(dir, "deeper"), "gamma")
+				return []string{alpha, beta}
+			}),
+			Entry("as a repository itself", func(dir string) []string {
+				git(dir, "init", "-q", "-b", "main")
+				git(dir, "commit", "-q", "--allow-empty", "-m", "initial")
+				return []string{dir, newRepo(dir, "nested")}
+			}),
+		)
 
 		It("scans a root that is itself a repository", func(ctx SpecContext) {
 			root := newRepo(tempDir(), "work")
